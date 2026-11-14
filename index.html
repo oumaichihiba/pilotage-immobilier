@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<title>Mon tableau de bord</title>
+<style>
+  body{font-family:Arial;margin:20px}
+  table{border-collapse:collapse}
+  td,th{border:1px solid #ccc;padding:6px;font-size:13px}
+  input{width:80px}
+  button{padding:6px 12px;margin-right:6px;cursor:pointer}
+  h3{margin:22px 0 8px}
+  .cards{display:flex;flex-wrap:wrap;gap:12px}
+  .kpi{border:1px solid #ccc;border-radius:8px;padding:12px;width:240px}
+  .kpi h4{margin:0 0 6px}
+  .val{font-size:28px;font-weight:bold}
+  .pastille{display:inline-block;padding:2px 10px;border-radius:12px;font-size:12px;color:white}
+  .bon{background:#1b7f4e}
+  .moyen{background:#c07a00}
+  .mauvais{background:#b8352a}
+  .na{background:#888}
+  .bilan{font-size:18px;font-weight:bold;margin:10px 0}
+  .graphiques{display:flex;flex-wrap:wrap;gap:20px}
+  .graph{width:min(100%,520px);height:260px;border:1px solid #ccc;border-radius:8px;padding:10px}
+</style>
+</head>
+<body>
+<h1>Tableau de bord immobilier</h1>
+
+<h2>Données</h2>
+<p>Modifier un chiffre, ajouter ou supprimer un mois : tout se recalcule automatiquement.</p>
+<div style="overflow-x:auto"><table id="tableau"></table></div>
+<p>
+  <button id="ajouter">Ajouter un mois</button>
+  <button id="reset">Remettre les données d'exemple</button>
+</p>
+
+<h2>Indicateurs</h2>
+<div class="bilan" id="bilan"></div>
+<div id="indicateurs"></div>
+
+<h2>Graphiques</h2>
+<div class="graphiques">
+  <div class="graph"><canvas id="g-ventes"></canvas></div>
+  <div class="graph"><canvas id="g-conv"></canvas></div>
+</div>
+
+<h2>Canaux marketing</h2>
+<p>Performance de chaque canal sur l'année. Modifier un chiffre met tout à jour.</p>
+<div style="overflow-x:auto"><table id="tab-canaux"></table></div>
+<p><button id="ajouter-canal">Ajouter un canal</button></p>
+<div style="overflow-x:auto"><table id="res-canaux"></table></div>
+<p id="reco-canaux" style="background:#eef3f6;padding:12px;border-radius:8px;max-width:900px"></p>
+<div class="graph"><canvas id="g-canaux"></canvas></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+
+<script>
+// ----- 1. Les données : une ligne par mois -----
+const DEFAUT = [
+  { m:'Janvier', budget:120000, leads:310, qual:168, visites:92,  offres:31, ventes:14, ca:410000,
+    prom:18, pass:9,  detr:4, reclam:5, reclamRes:4, delai:6.5, reco:38, appelsRecus:520, appelsManques:52 },
+  { m:'Février', budget:115000, leads:295, qual:160, visites:88,  offres:29, ventes:13, ca:385000,
+    prom:17, pass:9,  detr:4, reclam:4, reclamRes:4, delai:6.0, reco:36, appelsRecus:490, appelsManques:49 },
+  { m:'Mars',    budget:130000, leads:340, qual:190, visites:108, offres:38, ventes:17, ca:520000,
+    prom:21, pass:10, detr:3, reclam:5, reclamRes:5, delai:5.2, reco:47, appelsRecus:560, appelsManques:45 }
+];
+// Colonnes du tableau : [nom interne, titre affiché]
+const COLONNES = [
+  ['budget','Budget (MAD)'], ['leads','Leads'], ['qual','Leads qualifiés'], ['visites','Visites'],
+  ['offres','Offres'], ['ventes','Ventes'], ['ca','CA commissions (MAD)'],
+  ['prom','Promoteurs (9-10)'], ['pass','Passifs (7-8)'], ['detr','Détracteurs (0-6)'],
+  ['reclam','Réclamations'], ['reclamRes','Réclamations résolues'], ['delai','Délai de réponse (h)'],
+  ['reco','Leads par recommandation'], ['appelsRecus','Appels reçus'], ['appelsManques','Appels manqués']
+];
+
+// ----- 2. Sauvegarde dans le navigateur -----
+function copie(x){ return JSON.parse(JSON.stringify(x)); }
+function charger(){
+  try {
+    const s = localStorage.getItem('immopilot-perso2');
+    if(s){
+      const d = JSON.parse(s);
+      if(Array.isArray(d) && d.length){
+        d.forEach(r => COLONNES.forEach(c => { r[c[0]] = Number(r[c[0]]) || 0; }));
+        return d;
+      }
+    }
+  } catch(e) {}
+  return copie(DEFAUT);
+}
+function sauver(){
+  try { localStorage.setItem('immopilot-perso2', JSON.stringify(donnees)); } catch(e) {}
+}
+let donnees = charger();
+
+// ----- 3. Outils de calcul -----
+function colonne(k){ return donnees.map(r => Number(r[k])); }
+function somme(k){ return colonne(k).reduce((a, b) => a + b, 0); }
+function diviser(a, b){ return b > 0 ? a / b : null; }
+function pct(a, b){ return b > 0 ? a / b * 100 : null; }
+
+// ----- 4. Les 20 indicateurs -----
+// g = famille (0 marketing, 1 commercial, 2 relation client)
+// sens 'min' = plus haut c'est mieux ; 'max' = plus bas c'est mieux
+const FAMILLES = ['Performance marketing', 'Performance commerciale', 'Relation client'];
+const INDICATEURS = [
+  // ----- Marketing (7) -----
+  { g:0, nom:'Coût par lead', unite:'MAD', sens:'max', objectif:400,
+    calcul: d => diviser(d.budget, d.leads),
+    commentaire:{ bon:'Acquisition de leads maîtrisée.', moyen:'Coût proche du plafond : à surveiller.', mauvais:'Coût trop élevé : revoir les canaux.' } },
+  { g:0, nom:'Coût par lead qualifié', unite:'MAD', sens:'max', objectif:750,
+    calcul: d => diviser(d.budget, d.qual),
+    commentaire:{ bon:'Le coût d\'un prospect sérieux est maîtrisé.', moyen:'Coût proche du plafond.', mauvais:'Une part du budget finance des leads peu exploitables.' } },
+  { g:0, nom:'Taux de qualification', unite:'%', sens:'min', objectif:55,
+    calcul: d => pct(d.qual, d.leads),
+    commentaire:{ bon:'Le ciblage attire des prospects sérieux.', moyen:'Ciblage correct mais perfectible.', mauvais:'Trop de leads non qualifiés : revoir le ciblage.' } },
+  { g:0, nom:'Coût d\'acquisition client', unite:'MAD', sens:'max', objectif:7500,
+    calcul: d => diviser(d.budget, d.ventes),
+    commentaire:{ bon:'Chaque client coûte moins que le plafond.', moyen:'Le coût par client approche la limite.', mauvais:'Coût par client trop élevé : améliorer la conversion.' } },
+  { g:0, nom:'ROI marketing', unite:'%', sens:'min', objectif:250,
+    calcul: d => d.budget > 0 ? (d.ca - d.budget) / d.budget * 100 : null,
+    commentaire:{ bon:'Le budget génère une marge supérieure à l\'objectif.', moyen:'Rentabilité proche de l\'objectif mais fragile.', mauvais:'Rentabilité insuffisante.' } },
+  { g:0, nom:'Budget en % du CA', unite:'%', sens:'max', objectif:35,
+    calcul: d => pct(d.budget, d.ca),
+    commentaire:{ bon:'Le marketing reste proportionné au CA.', moyen:'Le poids du budget approche la limite.', mauvais:'Le budget pèse trop sur le CA.' } },
+  { g:0, nom:'Taux de recommandation', unite:'%', sens:'min', objectif:12,
+    calcul: d => pct(d.reco, d.leads),
+    commentaire:{ bon:'La recommandation alimente bien le flux de leads.', moyen:'Un peu sous l\'objectif : formaliser un parrainage.', mauvais:'Recommandation faible : lancer un programme de parrainage.' } },
+
+  // ----- Commercial (6) -----
+  { g:1, nom:'Taux de visite', unite:'%', sens:'min', objectif:52,
+    calcul: d => pct(d.visites, d.qual),
+    commentaire:{ bon:'Les prospects qualifiés visitent bien.', moyen:'Taux de visite un peu faible : accélérer le rappel.', mauvais:'Trop de prospects ne visitent pas : renforcer les relances.' } },
+  { g:1, nom:'Taux d\'offre', unite:'%', sens:'min', objectif:33,
+    calcul: d => pct(d.offres, d.visites),
+    commentaire:{ bon:'Les visites débouchent sur des offres.', moyen:'Taux d\'offre un peu faible.', mauvais:'Peu de visites aboutissent à une offre : mieux choisir les biens présentés.' } },
+  { g:1, nom:'Taux de conclusion', unite:'%', sens:'min', objectif:42,
+    calcul: d => pct(d.ventes, d.offres),
+    commentaire:{ bon:'Les offres aboutissent bien.', moyen:'Conclusion proche de l\'objectif : renforcer le suivi.', mauvais:'Trop d\'offres perdues : revoir la négociation.' } },
+  { g:1, nom:'Taux de conversion global', unite:'%', sens:'min', objectif:4.5,
+    calcul: d => pct(d.ventes, d.leads),
+    commentaire:{ bon:'La chaîne commerciale convertit bien.', moyen:'Conversion un peu sous l\'objectif.', mauvais:'Conversion insuffisante : trouver l\'étape faible.' } },
+  { g:1, nom:'Visites par vente', unite:'n', sens:'max', objectif:7,
+    calcul: d => diviser(d.visites, d.ventes),
+    commentaire:{ bon:'Peu de visites sont nécessaires pour conclure.', moyen:'Le nombre de visites par vente augmente.', mauvais:'Trop de visites par vente : temps commercial mal utilisé.' } },
+  { g:1, nom:'Commission moyenne par vente', unite:'MAD', sens:'min', objectif:28000,
+    calcul: d => diviser(d.ca, d.ventes),
+    commentaire:{ bon:'Valeur moyenne des ventes conforme à l\'objectif.', moyen:'Commission moyenne un peu faible.', mauvais:'Commission moyenne en retrait : viser des biens de plus forte valeur.' } },
+
+  // ----- Relation client (7) -----
+  { g:2, nom:'Net Promoter Score (NPS)', unite:'pts', sens:'min', objectif:45,
+    calcul: d => { const n = d.prom + d.pass + d.detr; return n > 0 ? (d.prom - d.detr) / n * 100 : null; },
+    commentaire:{ bon:'Clients satisfaits et prescripteurs.', moyen:'Satisfaction correcte : traiter vite les détracteurs.', mauvais:'Satisfaction insuffisante : analyser les causes.' } },
+  { g:2, nom:'Taux de promoteurs', unite:'%', sens:'min', objectif:55,
+    calcul: d => pct(d.prom, d.prom + d.pass + d.detr),
+    commentaire:{ bon:'Une majorité de clients recommanderait l\'agence.', moyen:'Part de promoteurs un peu faible.', mauvais:'Peu de promoteurs : l\'expérience client manque d\'enthousiasme.' } },
+  { g:2, nom:'Taux de détracteurs', unite:'%', sens:'max', objectif:12,
+    calcul: d => pct(d.detr, d.prom + d.pass + d.detr),
+    commentaire:{ bon:'Peu de clients mécontents.', moyen:'Les détracteurs augmentent : à traiter.', mauvais:'Trop de détracteurs : risque de bouche-à-oreille négatif.' } },
+  { g:2, nom:'Délai moyen de réponse', unite:'h', sens:'max', objectif:6,
+    calcul: d => d.delai,
+    commentaire:{ bon:'Réactivité conforme à l\'objectif.', moyen:'Réactivité à surveiller.', mauvais:'Réactivité insuffisante : prévoir des rappels automatiques.' } },
+  { g:2, nom:'Taux d\'appels manqués', unite:'%', sens:'max', objectif:8,
+    calcul: d => pct(d.appelsManques, d.appelsRecus),
+    commentaire:{ bon:'Presque tous les appels sont décrochés.', moyen:'Quelques appels manqués : prévoir des permanences.', mauvais:'Trop d\'appels manqués : des prospects sont perdus.' } },
+  { g:2, nom:'Taux de réclamation', unite:'%', sens:'max', objectif:30,
+    calcul: d => pct(d.reclam, d.ventes),
+    commentaire:{ bon:'Peu de réclamations par rapport aux ventes.', moyen:'Réclamations en hausse : chercher les motifs.', mauvais:'Volume élevé : plan d\'amélioration nécessaire.' } },
+  { g:2, nom:'Résolution des réclamations', unite:'%', sens:'min', objectif:90,
+    calcul: d => pct(d.reclamRes, d.reclam),
+    commentaire:{ bon:'Les réclamations sont bien traitées.', moyen:'Quelques réclamations restent sans solution.', mauvais:'Trop de réclamations non résolues.' } }
+];
+const LIBELLE = { bon:'Objectif atteint', moyen:'À surveiller', mauvais:'Écart', na:'Non calculable' };
+
+function statut(ind, v){
+  if(v === null) return 'na';
+  if(ind.sens === 'min'){
+    return v >= ind.objectif ? 'bon' : (v >= ind.objectif * 0.9 ? 'moyen' : 'mauvais');
+  }
+  return v <= ind.objectif ? 'bon' : (v <= ind.objectif * 1.1 ? 'moyen' : 'mauvais');
+}
+function afficher(v, unite){
+  if(v === null) return '—';
+  if(unite === 'MAD') return Math.round(v) + ' MAD';
+  if(unite === '%')   return v.toFixed(1) + ' %';
+  if(unite === 'pts') return Math.round(v) + '';
+  if(unite === 'h')   return v.toFixed(1) + ' h';
+  return v.toFixed(1);
+}
+
+// ----- 5. Le tableau de données -----
+function construireTableau(){
+  let h = '<tr><th>Mois</th>' + COLONNES.map(c => '<th>' + c[1] + '</th>').join('') + '<th></th></tr>';
+  donnees.forEach((r, i) => {
+    h += '<tr><td><input type="text" data-i="' + i + '" data-k="m" value="' + r.m + '"></td>';
+    COLONNES.forEach(c => {
+      h += '<td><input type="number" min="0" step="any" data-i="' + i + '" data-k="' + c[0] + '" value="' + r[c[0]] + '"></td>';
+    });
+    h += '<td><button data-sup="' + i + '" title="Supprimer ce mois">✕</button></td></tr>';
+  });
+  document.getElementById('tableau').innerHTML = h;
+}
+
+// ----- 6. Les graphiques -----
+let graphVentes = null, graphConv = null;
+function dessiner(){
+  if(typeof Chart === 'undefined') return;
+  const labels = donnees.map(r => r.m);
+  const leads = colonne('leads'), ventes = colonne('ventes');
+  const conv = leads.map((l, i) => l > 0 ? ventes[i] / l * 100 : null);
+  const objConv = INDICATEURS.filter(x => x.nom === 'Taux de conversion global')[0].objectif;
+  const objectif = labels.map(() => objConv);
+
+  if(!graphVentes){
+    graphVentes = new Chart(document.getElementById('g-ventes'), {
+      type: 'bar',
+      data: { labels: labels, datasets: [{ label: 'Ventes par mois', data: ventes, backgroundColor: '#0b7a75' }] },
+      options: { responsive: true, maintainAspectRatio: false, animation: false, scales: { y: { beginAtZero: true } } }
+    });
+    graphConv = new Chart(document.getElementById('g-conv'), {
+      type: 'line',
+      data: { labels: labels, datasets: [
+        { label: 'Taux de conversion (%)', data: conv, borderColor: '#0b7a75', backgroundColor: '#0b7a75' },
+        { label: 'Objectif (%)', data: objectif, borderColor: '#555', borderDash: [6, 4], pointRadius: 0 }
+      ] },
+      options: { responsive: true, maintainAspectRatio: false, animation: false, scales: { y: { beginAtZero: true } } }
+    });
+  } else {
+    graphVentes.data.labels = labels;
+    graphVentes.data.datasets[0].data = ventes;
+    graphVentes.update();
+    graphConv.data.labels = labels;
+    graphConv.data.datasets[0].data = conv;
+    graphConv.data.datasets[1].data = objectif;
+    graphConv.update();
+  }
+}
+
+// ----- 7. Calcul général -----
+function calculer(){
+  const leads = somme('leads');
+  // le délai de réponse est une moyenne pondérée par le nombre de leads de chaque mois
+  let dl = 0;
+  donnees.forEach(r => { dl += Number(r.delai) * Number(r.leads); });
+  const d = { budget:somme('budget'), leads:leads, qual:somme('qual'), visites:somme('visites'),
+              offres:somme('offres'), ventes:somme('ventes'), ca:somme('ca'),
+              prom:somme('prom'), pass:somme('pass'), detr:somme('detr'),
+              reclam:somme('reclam'), reclamRes:somme('reclamRes'), reco:somme('reco'),
+              appelsRecus:somme('appelsRecus'), appelsManques:somme('appelsManques'),
+              delai: leads > 0 ? dl / leads : null };
+
+  let html = '', atteints = 0, calcules = 0;
+  FAMILLES.forEach((titre, g) => {
+    const liste = INDICATEURS.filter(ind => ind.g === g);
+    html += '<h3>' + titre + ' (' + liste.length + ' indicateurs)</h3><div class="cards">';
+    liste.forEach(ind => {
+      const v = ind.calcul(d);
+      const s = statut(ind, v);
+      if(s !== 'na'){ calcules++; if(s === 'bon') atteints++; }
+      html += '<div class="kpi">' +
+        '<h4>' + ind.nom + '</h4>' +
+        '<div class="val">' + afficher(v, ind.unite) + '</div>' +
+        '<div>Objectif ' + (ind.sens === 'min' ? '≥ ' : '≤ ') + afficher(ind.objectif, ind.unite) + '</div>' +
+        '<span class="pastille ' + s + '">' + LIBELLE[s] + '</span>' +
+        '<p>' + (s === 'na' ? 'Données insuffisantes.' : ind.commentaire[s]) + '</p>' +
+        '</div>';
+    });
+    html += '</div>';
+  });
+  document.getElementById('indicateurs').innerHTML = html;
+  document.getElementById('bilan').textContent = 'Objectifs atteints : ' + atteints + ' / ' + calcules;
+  dessiner();
+}
+
+// ----- 8. Réactions aux actions de l'utilisateur -----
+document.getElementById('tableau').addEventListener('input', e => {
+  const i = e.target.dataset.i, k = e.target.dataset.k;
+  if(i === undefined || k === undefined) return;
+  donnees[i][k] = (k === 'm') ? e.target.value : Math.max(0, Number(e.target.value) || 0);
+  sauver();
+  calculer();
+});
+document.getElementById('tableau').addEventListener('click', e => {
+  const i = e.target.dataset.sup;
+  if(i === undefined || donnees.length <= 1) return;
+  donnees.splice(Number(i), 1);
+  sauver(); construireTableau(); calculer();
+});
+document.getElementById('ajouter').addEventListener('click', () => {
+  const nouveau = copie(donnees[donnees.length - 1]);
+  nouveau.m = 'Mois ' + (donnees.length + 1);
+  donnees.push(nouveau);
+  sauver(); construireTableau(); calculer();
+});
+document.getElementById('reset').addEventListener('click', () => {
+  if(!confirm('Remettre les données d\'exemple ?')) return;
+  donnees = copie(DEFAUT);
+  sauver(); construireTableau(); calculer();
+});
+
+// ----- 9. Démarrage -----
+construireTableau();
+calculer();
+</script>
+
+<!-- Partie canaux marketing (fichier séparé) -->
+<script src="canaux.js"></script>
+<script src="plan.js"></script>
+<script src="simulateur.js"></script>
+<script src="scoring.js"></script>
+<script src="societe.js"></script>
+<script src="finition.js"></script>
+</body>
+</html>
